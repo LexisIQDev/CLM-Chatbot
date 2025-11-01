@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lawyer Match Chatbot</title>
+
+  <!-- Material Icons -->
+  <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet" />
+
+  <style>
+    :root { --vh: 1vh; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; background: #f8f9fa; font-family: Arial, sans-serif; }
+
+    .chat-container { display: flex; flex-direction: column; height: calc(var(--vh) * 100); width: 100%; background: #fff; }
+
+    .chat-header { background: #045083; color: #fff; padding: 16px; font-weight: 700; letter-spacing: .2px; }
+
+    .chat-messages { flex: 1; padding: 16px; overflow-y: auto; background: #f8f9fa; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+
+    .message { width: 100%; max-width: 680px; margin: 0; padding: 12px 14px; border-radius: 12px; line-height: 1.5; animation: fadeIn .25s ease-out; }
+    .incoming { background: #fff; border: 1px solid #e6e6e6; align-self: flex-start; }
+    .outgoing { background: #1a73e8; color: #fff; align-self: flex-end; }
+    .system { background: #fffaf0; border: 1px dashed #f0c36d; color: #6b4f00; }
+    .error  { background: #fff0f0; border: 1px dashed #e57373; color: #7f1d1d; }
+
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: translateY(0) } }
+
+    .chat-input { display: flex; gap: 8px; border-top: 1px solid #e6e6e6; padding: 10px; background: #fff; }
+    .chat-input input[type="text"] { flex: 1; padding: 10px 12px; border: 1px solid #cfd4da; border-radius: 8px; font-size: 16px; }
+    .chat-input button { padding: 10px 16px; background: #1a73e8; color: #fff; border: 0; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    .chat-input.waiting input, .chat-input.waiting button { opacity: .5; cursor: not-allowed; }
+
+    /* Inline option buttons */
+    .chat-input-options-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; margin-top: 12px; width: 100%; }
+    .chat-option-btn-inline { background: #fff; color: #1a73e8; border: 2px solid #1a73e8; border-radius: 30px; padding: 10px 12px; cursor: pointer; font-size: 14px; font-weight: 600; display: flex; align-items: center; justify-content: flex-start; gap: 10px; transition: transform .15s ease, box-shadow .15s ease, background .15s ease, color .15s ease; box-shadow: 0 2px 4px rgba(0,0,0,.05); width: 100%; }
+    .chat-option-btn-inline:hover { background: #1a73e8; color: #fff; transform: translateY(-1px); box-shadow: 0 6px 16px rgba(0,0,0,.1); }
+    .chat-option-btn-inline:disabled { opacity: .6; cursor: not-allowed; }
+    .material-icons { font-size: 18px; vertical-align: middle; }
+
+    /* Text question input block */
+    .text-input-container { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+    .text-input-field { flex: 1; padding: 10px 12px; border: 1px solid #cfd4da; border-radius: 8px; font-size: 16px; }
+    .text-input-submit { padding: 10px 12px; border-radius: 8px; border: 0; background: #1a73e8; color: #fff; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; }
+    .text-input-error { margin-top: 6px; color: #b91c1c; font-size: 13px; display: none; }
+
+    /* Typing indicator */
+    .typing-indicator { display: inline-flex; gap: 4px; align-items: center; }
+    .typing-indicator span { width: 6px; height: 6px; background: #9aa0a6; border-radius: 50%; display: inline-block; animation: bounce 1s infinite ease-in-out; }
+    .typing-indicator span:nth-child(2) { animation-delay: .2s; }
+    .typing-indicator span:nth-child(3) { animation-delay: .4s; }
+    @keyframes bounce { 0%, 80%, 100% { transform: scale(0) } 40% { transform: scale(1) } }
+
+    .hidden { display: none !important; }
+
+    /* Completion banner */
+    .complete-banner { display: none; text-align: center; padding: 10px; background: #ecfdf5; color: #065f46; border-top: 1px solid #d1fae5; }
+  </style>
+</head>
+<body>
+  <div class="chat-container">
+    <div class="chat-header">Let’s Find the Right Lawyer Match for You</div>
+
+    <div class="chat-messages" id="chat-messages" aria-live="polite" aria-label="Chat transcript"></div>
+
+    <div id="conversation-complete-message" class="complete-banner">Thank you! We'll be in touch shortly.</div>
+
+    <form class="chat-input" id="chat-form">
+      <input type="text" id="message-input" placeholder="Type your message..." autocomplete="off" />
+      <button type="submit" id="send-button"><span class="material-icons" aria-hidden="true">send</span></button>
+    </form>
+  </div>
+
+  <script>
+  (function() {
+    // ---------- CONFIG (edit these for new APIs) ----------
+    const CONFIG = {
+      API_BASE: 'https://lexisiq-intake-api.fly.dev',     // Base URL for your API (Fly.io default shown)
+      CHAT_PATH: '/chat',                                  // POST chatbot endpoint
+      HEALTHZ_PATH: '/healthz',                            // GET health endpoint (optional)
+      CONTENT_TYPE: 'urlencoded',                          // 'urlencoded' | 'json'
+      WITH_CREDENTIALS: true                               // send cookies for session persistence
+    };
+
+    // Helpers to build request
+    function buildChatUrl() { return CONFIG.API_BASE.replace(/\/?$/, '') + CONFIG.CHAT_PATH; }
+    function buildHealthUrl() { return CONFIG.API_BASE.replace(/\/?$/, '') + CONFIG.HEALTHZ_PATH; }
+
+    function encodeBody(obj) {
+      if (CONFIG.CONTENT_TYPE === 'json') return JSON.stringify(obj);
+      const usp = new URLSearchParams();
+      for (const [k, v] of Object.entries(obj || {})) usp.append(k, v ?? '');
+      return usp;
+    }
+
+    function defaultHeaders() {
+      return CONFIG.CONTENT_TYPE === 'json'
+        ? { 'Content-Type': 'application/json' }
+        : { 'Content-Type': 'application/x-www-form-urlencoded' };
+    }
+
+    async function apiPost(path, data) {
+      const res = await fetch(CONFIG.API_BASE.replace(/\/?$/, '') + path, {
+        method: 'POST',
+        credentials: CONFIG.WITH_CREDENTIALS ? 'include' : 'same-origin',
+        headers: defaultHeaders(),
+        body: encodeBody(data)
+      });
+      if (!res.ok) throw new Error('API error ' + res.status);
+      return res.json();
+    }
+
+    async function apiGet(path) {
+      const res = await fetch(CONFIG.API_BASE.replace(/\/?$/, '') + path, {
+        method: 'GET'
+      });
+      return { ok: res.ok, status: res.status, text: await res.text() };
+    }
+
+    // ---------- DOM refs ----------
+    const chatMessages = document.getElementById('chat-messages');
+    const chatInput = document.getElementById('message-input');
+    const chatForm = document.getElementById('chat-form');
+    const sendButton = document.getElementById('send-button');
+    const completeMessage = document.getElementById('conversation-complete-message');
+
+    // Typing indicator element
+    const typingIndicator = document.createElement('div');
+    typingIndicator.id = 'typing-indicator';
+    typingIndicator.className = 'typing-indicator message incoming';
+    typingIndicator.innerHTML = '<span></span><span></span><span></span>';
+
+    // ---------- Intake form state ----------
+    const formData = {
+      accidentType: '',
+      inCalifornia: '',
+      whenHappened: '',
+      injuries: '',
+      treatment: '',
+      name: '',
+      email: '',
+      phoneNumber: ''
+    };
+
+    const totalQuestions = 8;
+    let currentQuestion = 0;
+
+    const questions = [
+      { text: 'What type of accident or injury were you involved in?',
+        options: [
+          { value: 'Car Accident', icon: 'directions_car' },
+          { value: 'Motorcycle Injury', icon: 'two_wheeler' },
+          { value: 'Uber/Lyft (Rideshare) Accident', icon: 'local_taxi' },
+          { value: 'Commercial Truck Accident', icon: 'local_shipping' },
+          { value: 'Hit and Run Accident', icon: 'directions_run' },
+          { value: 'Pedestrian or Bicycle Accident', icon: 'pedal_bike' },
+          { value: 'Slip, Trip, or Fall Injury', icon: 'downhill_skiing' },
+          { value: 'Workplace Injury or Accident', icon: 'work' },
+          { value: 'Dog Bite or Animal Attack', icon: 'pets' }
+        ],
+        formField: 'accidentType'
+      },
+      { text: 'Did the accident or injury happen in California?',
+        options: [ { value: 'Yes', icon: 'check_circle' }, { value: 'No', icon: 'cancel' } ],
+        formField: 'inCalifornia'
+      },
+      { text: 'When did the accident or injury happen?',
+        options: [
+          { value: 'Within the last 3 days', icon: 'today' },
+          { value: 'Within the last 3 months', icon: 'date_range' },
+          { value: '3 months to 2 years ago', icon: 'event' },
+          { value: 'More than 2 years ago', icon: 'event_busy' }
+        ],
+        formField: 'whenHappened'
+      },
+      { text: 'What were the injuries? (Select the most relevant)',
+        options: [
+          { value: 'Back / Neck Injury', icon: 'accessibility' },
+          { value: 'Head Injury', icon: 'psychology' },
+          { value: 'Broken bone', icon: 'orthopedics' },
+          { value: 'Death', icon: 'feedback' },
+          { value: 'Other', icon: 'healing' },
+          { value: 'Not sure at this time', icon: 'help' }
+        ],
+        formField: 'injuries'
+      },
+      { text: 'What was the treatment?',
+        options: [
+          { value: 'ER or Doctor Visit', icon: 'local_hospital' },
+          { value: 'Surgery Done or Recommended', icon: 'medical_services' },
+          { value: 'Physical Therapy', icon: 'accessibility_new' },
+          { value: 'Other', icon: 'medication' },
+          { value: 'No Treatment So Far', icon: 'do_not_disturb' },
+          { value: 'Not Applicable – Filling Out for a Loved One', icon: 'people' }
+        ],
+        formField: 'treatment'
+      },
+      { text: 'Please provide your full name:', type: 'text', formField: 'name', placeholder: 'Enter your full name',
+        validation: v => v.trim() !== '', errorMessage: 'Please enter your name' },
+      { text: "What's your email address?", type: 'email', formField: 'email', placeholder: 'example@email.com',
+        validation: v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), errorMessage: 'Please enter a valid email address' },
+      { text: "What's your phone number?", type: 'tel', formField: 'phoneNumber', placeholder: '(555) 123-4567',
+        validation: v => (v.replace(/\D/g, '').length >= 10), errorMessage: 'Please enter a valid phone number' }
+    ];
+
+    // ---------- Startup ----------
+    function startConversation() {
+      createIncomingMessage("Hey, I’m ready to find the best possible attorneys for your particular accident or injury. Let’s get started now.");
+      setTimeout(showNextQuestion, 600);
+      // Optional: health ping in console
+      pingHealth();
+    }
+
+    async function pingHealth() {
+      try {
+        const h = await apiGet(CONFIG.HEALTHZ_PATH);
+        console.log('Health:', h.status, h.text);
+      } catch (e) { console.warn('Health check failed', e); }
+    }
+
+    // ---------- Question Flow ----------
+    function showNextQuestion() {
+      if (currentQuestion < questions.length) {
+        const q = questions[currentQuestion];
+        const wrap = document.createElement('div');
+        wrap.className = 'message incoming';
+
+        const title = document.createElement('div');
+        title.textContent = `${q.text} (${currentQuestion + 1}/${totalQuestions})`;
+        wrap.appendChild(title);
+
+        if (q.type === 'text' || q.type === 'email' || q.type === 'tel') {
+          const block = document.createElement('div');
+          block.className = 'text-input-container';
+
+          const input = document.createElement('input');
+          input.type = q.type; input.className = 'text-input-field';
+          input.placeholder = q.placeholder || '';
+          input.id = `${q.formField}-input`;
+          input.autocomplete = 'off';
+          block.appendChild(input);
+
+          const submit = document.createElement('button');
+          submit.type = 'button'; submit.className = 'text-input-submit';
+          submit.innerHTML = '<span class="material-icons" aria-hidden="true">arrow_forward</span> Continue';
+          submit.addEventListener('click', () => {
+            const val = input.value || '';
+            const valid = q.validation ? q.validation(val) : true;
+            const err = wrap.querySelector(`#${q.formField}-error`);
+            if (valid) {
+              handleTextInputSubmission(val, q.formField);
+            } else if (err) {
+              err.style.display = 'block';
+              input.focus();
+            }
+          });
+          block.appendChild(submit);
+
+          const err = document.createElement('div');
+          err.className = 'text-input-error';
+          err.id = `${q.formField}-error`;
+          err.textContent = q.errorMessage || 'Please check your input';
+
+          wrap.appendChild(block);
+          wrap.appendChild(err);
+        } else {
+          const grid = document.createElement('div');
+          grid.className = 'chat-input-options-inline';
+          q.options.forEach(opt => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'chat-option-btn-inline';
+            btn.setAttribute('data-value', opt.value);
+            btn.innerHTML = `<span class="material-icons" aria-hidden="true">${opt.icon}</span> ${opt.value}`;
+            btn.addEventListener('click', () => handleOptionSelection(opt.value, q.formField));
+            grid.appendChild(btn);
+          });
+          wrap.appendChild(grid);
+        }
+
+        chatMessages.appendChild(wrap);
+        scrollToBottom();
+
+        if (q.type === 'text' || q.type === 'email' || q.type === 'tel') {
+          setTimeout(() => document.getElementById(`${q.formField}-input`)?.focus(), 50);
+        }
+      } else {
+        showAIChatOption();
+      }
+    }
+
+    function handleTextInputSubmission(value, formField) {
+      formData[formField] = value;
+      const prev = chatMessages.lastElementChild;
+      if (prev) {
+        const input = prev.querySelector('.text-input-field');
+        const submit = prev.querySelector('.text-input-submit');
+        if (input) input.disabled = true;
+        if (submit) { submit.disabled = true; submit.classList.add('disabled'); }
+      }
+      currentQuestion++;
+      setTimeout(showNextQuestion, 500);
+    }
+
+    function handleOptionSelection(value, formField) {
+      formData[formField] = value;
+      createOutgoingMessage(value);
+      const prev = chatMessages.lastElementChild.previousElementSibling;
+      if (prev) prev.querySelectorAll('.chat-option-btn-inline').forEach(b => { b.disabled = true; b.classList.add('disabled'); });
+      currentQuestion++;
+      setTimeout(showNextQuestion, 500);
+    }
+
+    function showAIChatOption() {
+      createIncomingMessage('Thank you for providing this information about your injury case.');
+      setTimeout(() => {
+        const wrap = document.createElement('div');
+        wrap.className = 'message incoming';
+        wrap.textContent = 'Would you like to chat with our AI assistant to provide more details about your case?';
+
+        const grid = document.createElement('div');
+        grid.className = 'chat-input-options-inline';
+
+        const yes = document.createElement('button');
+        yes.type = 'button'; yes.className = 'chat-option-btn-inline';
+        yes.innerHTML = '<span class="material-icons" aria-hidden="true">chat</span> Yes, I want to chat';
+        yes.addEventListener('click', () => handleChatOptionSelection(true));
+
+        const no = document.createElement('button');
+        no.type = 'button'; no.className = 'chat-option-btn-inline';
+        no.innerHTML = '<span class="material-icons" aria-hidden="true">send</span> No, submit my information';
+        no.addEventListener('click', () => handleChatOptionSelection(false));
+
+        grid.appendChild(yes); grid.appendChild(no);
+        wrap.appendChild(grid);
+        chatMessages.appendChild(wrap);
+        scrollToBottom();
+      }, 600);
+    }
+
+    function handleChatOptionSelection(wantToChat) {
+      createOutgoingMessage(wantToChat ? 'Yes, I want to chat' : 'No, submit my information');
+      const prev = chatMessages.lastElementChild.previousElementSibling;
+      if (prev) prev.querySelectorAll('.chat-option-btn-inline').forEach(b => { b.disabled = true; b.classList.add('disabled'); });
+      submitFormData(wantToChat);
+    }
+
+    function submitFormData(wantToChat) {
+      showTypingIndicator();
+      const payload = { ...formData, wantToChat: wantToChat ? 'yes' : 'no' };
+      fetch(buildChatUrl(), {
+        method: 'POST',
+        credentials: CONFIG.WITH_CREDENTIALS ? 'include' : 'same-origin',
+        headers: defaultHeaders(),
+        body: encodeBody(payload)
+      })
+      .then(r => { if (!r.ok) throw new Error('Server returned error'); return r.json(); })
+      .then(() => {
+        hideTypingIndicator();
+        if (wantToChat) {
+          createIncomingMessage("Great! I'm here to help gather more details about your case. What additional information would you like to share?");
+          chatInput.focus();
+        } else {
+          createIncomingMessage('Thank you for providing your information. A legal professional will review your case and contact you soon.');
+          showCompletionMessage();
+        }
+      })
+      .catch(() => { hideTypingIndicator(); createErrorMessage(); });
+    }
+
+    // ---------- Free-form chat ----------
+    chatForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const message = (chatInput.value || '').trim();
+      if (!message) return;
+      chatInput.value = '';
+      createOutgoingMessage(message);
+      showTypingIndicator();
+      disableInput();
+      try {
+        const data = await apiPost(CONFIG.CHAT_PATH, { message });
+        hideTypingIndicator();
+        createIncomingMessage(data.message || '');
+        if (data.conversationComplete) {
+          handleConversationComplete();
+        } else {
+          enableInput();
+        }
+      } catch (err) {
+        hideTypingIndicator();
+        createErrorMessage();
+        enableInput();
+      }
+    });
+
+    // ---------- UI helpers ----------
+    function createOutgoingMessage(msg) {
+      const el = document.createElement('div');
+      el.className = 'message outgoing';
+      el.textContent = msg;
+      chatMessages.appendChild(el);
+      scrollToBottom();
+    }
+
+    function createIncomingMessage(msg) {
+      const el = document.createElement('div');
+      el.className = 'message incoming';
+      el.textContent = msg;
+      chatMessages.appendChild(el);
+      scrollToBottom();
+    }
+
+    function createErrorMessage() {
+      const el = document.createElement('div');
+      el.className = 'message error';
+      el.innerHTML = '<span class="material-icons" style="vertical-align: middle; margin-right: 6px;">error</span> Sorry, there was an error processing your request. Please try again.';
+      chatMessages.appendChild(el);
+      scrollToBottom();
+    }
+
+    function showTypingIndicator() { chatMessages.appendChild(typingIndicator); scrollToBottom(); }
+    function hideTypingIndicator() { if (typingIndicator.parentNode === chatMessages) chatMessages.removeChild(typingIndicator); }
+
+    function disableInput() { chatForm.classList.add('waiting'); chatInput.disabled = true; sendButton.disabled = true; }
+    function enableInput() { chatForm.classList.remove('waiting'); chatInput.disabled = false; sendButton.disabled = false; chatInput.focus(); }
+
+    function handleConversationComplete() {
+      chatForm.classList.add('disabled');
+      chatInput.disabled = true; sendButton.disabled = true;
+      showCompletionMessage();
+      const el = document.createElement('div');
+      el.className = 'message system';
+      el.innerHTML = '<span class="material-icons" style="vertical-align: middle; margin-right: 6px;">info</span> Thank you for providing all the necessary information. This conversation is now complete.';
+      chatMessages.appendChild(el);
+      scrollToBottom();
+    }
+
+    function showCompletionMessage() { completeMessage.style.display = 'block'; }
+    function scrollToBottom() { chatMessages.scrollTop = chatMessages.scrollHeight; }
+
+    // Mobile 100vh fix
+    function setVh() { document.documentElement.style.setProperty('--vh', (window.innerHeight * 0.01) + 'px'); }
+    setVh(); window.addEventListener('resize', setVh);
+
+    // Boot
+    document.addEventListener('DOMContentLoaded', startConversation);
+  })();
+  </script>
+</body>
+</html>
